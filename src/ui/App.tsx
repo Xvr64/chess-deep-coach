@@ -1,9 +1,25 @@
 import { useRef, useState } from 'react';
-import type { AnalysisProgress, AnalyzedGame } from '../contracts';
+import {
+  CoachReportSchema,
+  type AggregatedReportPayload,
+  type AnalysisProgress,
+  type CoachReport,
+  type CoachingExample,
+} from '../contracts';
 import { fetchNormalizedGames } from '../adapters';
+import { aggregateReport } from '../analytics';
 import { StockfishWorkerPool, analyzeGamesPipeline } from '../engine';
+import { CoachDashboard } from './components/CoachDashboard';
 import { ConfigScreen, type AnalysisConfig } from './components/ConfigScreen';
 import { PipelineProgress } from './components/PipelineProgress';
+
+interface DashboardState {
+  payload: AggregatedReportPayload;
+  examplesById: Record<string, CoachingExample>;
+  coachReport: CoachReport | null;
+  coachModel: string | null;
+  coachError: string | null;
+}
 
 export function App() {
   const [config, setConfig] = useState<AnalysisConfig>({
@@ -15,7 +31,7 @@ export function App() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
-  const [analyzedGames, setAnalyzedGames] = useState<AnalyzedGame[] | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const poolRef = useRef<StockfishWorkerPool | null>(null);
@@ -28,18 +44,24 @@ export function App() {
     setProgress(null);
   }
 
+  function handleReset() {
+    setDashboard(null);
+    setError(null);
+    setProgress(null);
+  }
+
   async function handleLaunch(nextConfig: AnalysisConfig) {
     setConfig(nextConfig);
     setRunning(true);
     setError(null);
-    setAnalyzedGames(null);
+    setDashboard(null);
 
     const controller = new AbortController();
     abortRef.current = controller;
     const pool = new StockfishWorkerPool();
     poolRef.current = pool;
 
-    setProgress({
+    const currentProgress: AnalysisProgress = {
       stage: 'fetching',
       message: `Récupération des ${nextConfig.volume} dernières parties...`,
       gamesFetched: 0,
@@ -52,7 +74,8 @@ export function App() {
       pass2TotalMoments: 0,
       activeWorkers: 0,
       poolSize: pool.poolSize,
-    });
+    };
+    setProgress(currentProgress);
 
     try {
       const games = await fetchNormalizedGames({
@@ -81,15 +104,83 @@ export function App() {
         );
       }
 
-      const analyzed = await analyzeGamesPipeline({
+      const analyzedGames = await analyzeGamesPipeline({
         username: nextConfig.username,
         games,
         pool,
         signal: controller.signal,
-        onProgress: (p) => setProgress(p),
+        onProgress: (p) => {
+          Object.assign(currentProgress, p);
+          setProgress({ ...p });
+        },
       });
 
-      setAnalyzedGames(analyzed);
+      if (controller.signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      setProgress({
+        ...currentProgress,
+        stage: 'detecting',
+        message: 'Exécution des 8 détecteurs déterministes & agrégation Elo...',
+      });
+
+      const { payload, examplesById } = aggregateReport(analyzedGames, {
+        username: nextConfig.username,
+        platform: nextConfig.platform,
+        timeClass: nextConfig.timeClass,
+      });
+
+      setProgress({
+        ...currentProgress,
+        stage: 'coaching',
+        message: 'Génération du rapport structuré via /api/coach...',
+      });
+
+      let coachReport: CoachReport | null = null;
+      let coachModel: string | null = null;
+      let coachError: string | null = null;
+
+      try {
+        const coachRes = await fetch('/api/coach', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+
+        const coachJson = (await coachRes.json().catch(() => ({}))) as {
+          report?: unknown;
+          model?: string;
+          message?: string;
+          error?: string;
+        };
+
+        if (coachRes.ok && coachJson.report) {
+          coachReport = CoachReportSchema.parse(coachJson.report);
+          coachModel = coachJson.model ?? null;
+        } else {
+          coachError =
+            coachJson.message ||
+            `Service /api/coach indisponible (HTTP ${coachRes.status}).`;
+        }
+      } catch (coachErr) {
+        if (coachErr instanceof DOMException && coachErr.name === 'AbortError') {
+          throw coachErr;
+        }
+        coachError =
+          coachErr instanceof Error
+            ? coachErr.message
+            : 'Erreur lors de la synthèse IA.';
+      }
+
+      setDashboard({
+        payload,
+        examplesById,
+        coachReport,
+        coachModel,
+        coachError,
+      });
       setProgress(null);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -107,9 +198,18 @@ export function App() {
   }
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 px-4 py-10">
+    <main className="min-h-screen bg-zinc-950 text-zinc-100 px-4 py-8 sm:py-10">
       {running && progress ? (
         <PipelineProgress progress={progress} onCancel={handleCancel} />
+      ) : dashboard ? (
+        <CoachDashboard
+          payload={dashboard.payload}
+          examplesById={dashboard.examplesById}
+          coachReport={dashboard.coachReport}
+          coachModel={dashboard.coachModel}
+          coachError={dashboard.coachError}
+          onReset={handleReset}
+        />
       ) : (
         <ConfigScreen
           initialConfig={config}
@@ -117,40 +217,6 @@ export function App() {
           errorMessage={error}
           onLaunch={handleLaunch}
         />
-      )}
-
-      {analyzedGames && (
-        <section className="max-w-4xl mx-auto mt-8 rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-          <h2 className="text-sm font-semibold text-emerald-300 mb-3">
-            {analyzedGames.length} parties analysées (Stockfish 19 WASM + Cache IndexedDB)
-          </h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left font-mono">
-              <thead className="text-zinc-400 border-b border-zinc-800">
-                <tr>
-                  <th className="py-2 pr-3">ID</th>
-                  <th className="py-2 pr-3">Couleur</th>
-                  <th className="py-2 pr-3">Résultat</th>
-                  <th className="py-2 pr-3">Moments clés</th>
-                  <th className="py-2 pr-3">Win% Loss moy.</th>
-                  <th className="py-2">Peak Win%</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/60 text-zinc-300">
-                {analyzedGames.map((g) => (
-                  <tr key={g.id}>
-                    <td className="py-1.5 pr-3">{g.id}</td>
-                    <td className="py-1.5 pr-3">{g.playerColor}</td>
-                    <td className="py-1.5 pr-3">{g.result}</td>
-                    <td className="py-1.5 pr-3">{g.keyMoments.length}</td>
-                    <td className="py-1.5 pr-3">{g.avgWinLoss.toFixed(2)}%</td>
-                    <td className="py-1.5">{g.peakPlayerWinChance.toFixed(1)}%</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
       )}
     </main>
   );
