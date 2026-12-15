@@ -1,35 +1,54 @@
 import { z } from 'zod';
-import { PatternIdSchema } from './patterns';
 
-export const ImprovementAxisSchema = z.object({
+export const WeaknessDomainSchema = z.enum([
+  'opening',
+  'middlegame_strategy',
+  'tactics',
+  'endgame',
+  'time_psychology',
+  'repertoire',
+  'other',
+]);
+export type WeaknessDomain = z.infer<typeof WeaknessDomainSchema>;
+
+export const InvestigationFindingSchema = z.object({
+  trackId: z.string().min(1),
   title: z.string().min(3),
-  patternId: PatternIdSchema,
-  quantifiedImpact: z.string().min(3),
-  mechanicalExplanation: z.string().min(10),
-  trainingRoutine: z.string().min(10),
+  verdict: z.enum(['confirmed', 'nuanced', 'refuted']),
+  summary: z.string().min(10),
   exampleIds: z.array(z.string().min(1)),
 });
-export type ImprovementAxis = z.infer<typeof ImprovementAxisSchema>;
+export type InvestigationFinding = z.infer<typeof InvestigationFindingSchema>;
 
-export const OpeningTrapItemSchema = z.object({
-  eco: z.string(),
-  openingName: z.string(),
+export const DiscoveredWeaknessSchema = z.object({
+  title: z.string().min(3),
+  domain: WeaknessDomainSchema,
+  impactSummary: z.string().min(3),
+  deepExplanation: z.string().min(10),
+  concreteFix: z.string().min(10),
+  exampleIds: z.array(z.string().min(1)),
+});
+export type DiscoveredWeakness = z.infer<typeof DiscoveredWeaknessSchema>;
+
+export const RepertoireLeakItemSchema = z.object({
+  label: z.string().min(3),
   diagnosis: z.string().min(5),
   fix: z.string().min(5),
   exampleIds: z.array(z.string().min(1)),
 });
-export type OpeningTrapItem = z.infer<typeof OpeningTrapItemSchema>;
 
 export const CoachReportSchema = z.object({
   headlineVerdict: z.string().min(10),
-  playerProfileSummary: z.string().min(10),
-  topImprovementAxes: z.array(ImprovementAxisSchema).min(1).max(5),
-  openingTrapReport: z.object({
+  playerProfileAndEvolution: z.string().min(10),
+  investigationFindings: z.array(InvestigationFindingSchema).min(1),
+  discoveredWeaknesses: z.array(DiscoveredWeaknessSchema).min(1).max(6),
+  repertoireAndTrapsReport: z.object({
     summary: z.string().min(5),
-    items: z.array(OpeningTrapItemSchema),
+    keyLeaks: z.array(RepertoireLeakItemSchema),
   }),
-  timeAndMentalReport: z.string().min(10),
-  next20GamesActionPlan: z.array(z.string().min(5)).min(3).max(3),
+  endgameAndConversionReport: z.string().min(10),
+  next20GamesActionPlan: z.array(z.string().min(5)).min(3).max(5),
+  reportSource: z.enum(['ai', 'deterministic_fallback']).default('ai'),
 });
 export type CoachReport = z.infer<typeof CoachReportSchema>;
 
@@ -39,96 +58,103 @@ export const COACH_REPORT_JSON_SCHEMA = {
   properties: {
     headlineVerdict: {
       type: 'string',
-      description: 'Diagnostic direct et exigeant en 2 phrases basé uniquement sur les statistiques fournies.',
+      description: 'Diagnostic sans détour en 2-3 phrases sur ce qui bloque réellement la progression du joueur.',
     },
-    playerProfileSummary: {
+    playerProfileAndEvolution: {
       type: 'string',
-      description: 'Forces constatées (Blancs vs Noirs, phases) et profil de risque prouvé par les données.',
+      description: 'Profil global, points forts, équilibre tactique/stratégique et évolution chronologique sur la période.',
     },
-    topImprovementAxes: {
+    investigationFindings: {
       type: 'array',
       minItems: 1,
-      maxItems: 5,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          trackId: { type: 'string' },
+          title: { type: 'string' },
+          verdict: { type: 'string', enum: ['confirmed', 'nuanced', 'refuted'] },
+          summary: { type: 'string' },
+          exampleIds: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['trackId', 'title', 'verdict', 'summary', 'exampleIds'],
+      },
+    },
+    discoveredWeaknesses: {
+      type: 'array',
+      minItems: 3,
+      maxItems: 6,
       items: {
         type: 'object',
         additionalProperties: false,
         properties: {
           title: { type: 'string' },
-          patternId: {
+          domain: {
             type: 'string',
             enum: [
-              'HANGING_PIECE',
-              'FORK',
-              'PIN_OR_SKEWER',
-              'FORCED_MATE',
-              'EDGE_PAWN_CAPTURE',
-              'OPENING_AND_KING_SAFETY',
-              'TIME_MANAGEMENT',
-              'ENDGAME_AND_CONVERSION',
+              'opening',
+              'middlegame_strategy',
+              'tactics',
+              'endgame',
+              'time_psychology',
+              'repertoire',
+              'other',
             ],
           },
-          quantifiedImpact: { type: 'string' },
-          mechanicalExplanation: { type: 'string' },
-          trainingRoutine: { type: 'string' },
-          exampleIds: {
-            type: 'array',
-            items: { type: 'string' },
-          },
+          impactSummary: { type: 'string' },
+          deepExplanation: { type: 'string' },
+          concreteFix: { type: 'string' },
+          exampleIds: { type: 'array', items: { type: 'string' } },
         },
         required: [
           'title',
-          'patternId',
-          'quantifiedImpact',
-          'mechanicalExplanation',
-          'trainingRoutine',
+          'domain',
+          'impactSummary',
+          'deepExplanation',
+          'concreteFix',
           'exampleIds',
         ],
       },
     },
-    openingTrapReport: {
+    repertoireAndTrapsReport: {
       type: 'object',
       additionalProperties: false,
       properties: {
         summary: { type: 'string' },
-        items: {
+        keyLeaks: {
           type: 'array',
           items: {
             type: 'object',
             additionalProperties: false,
             properties: {
-              eco: { type: 'string' },
-              openingName: { type: 'string' },
+              label: { type: 'string' },
               diagnosis: { type: 'string' },
               fix: { type: 'string' },
-              exampleIds: {
-                type: 'array',
-                items: { type: 'string' },
-              },
+              exampleIds: { type: 'array', items: { type: 'string' } },
             },
-            required: ['eco', 'openingName', 'diagnosis', 'fix', 'exampleIds'],
+            required: ['label', 'diagnosis', 'fix', 'exampleIds'],
           },
         },
       },
-      required: ['summary', 'items'],
+      required: ['summary', 'keyLeaks'],
     },
-    timeAndMentalReport: {
+    endgameAndConversionReport: {
       type: 'string',
-      description: 'Analyse de la gestion du temps (zeitnot, impulsivité) et de la conversion des positions gagnantes.',
     },
     next20GamesActionPlan: {
       type: 'array',
       minItems: 3,
-      maxItems: 3,
+      maxItems: 5,
       items: { type: 'string' },
-      description: 'Exactement 3 règles opérationnelles strictes à appliquer dès les 20 prochaines parties.',
     },
   },
   required: [
     'headlineVerdict',
-    'playerProfileSummary',
-    'topImprovementAxes',
-    'openingTrapReport',
-    'timeAndMentalReport',
+    'playerProfileAndEvolution',
+    'investigationFindings',
+    'discoveredWeaknesses',
+    'repertoireAndTrapsReport',
+    'endgameAndConversionReport',
     'next20GamesActionPlan',
   ],
 } as const;

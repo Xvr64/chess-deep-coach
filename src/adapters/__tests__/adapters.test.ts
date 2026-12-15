@@ -7,8 +7,13 @@ import {
   parseClockTag,
   parseTimeControl,
 } from '../normalizer';
-import { parseLichessNdjsonGame, type LichessRawGame } from '../lichess';
-import { parseChesscomGame, type ChesscomRawGame } from '../chesscom';
+import { getLichessQueryConfig, parseLichessNdjsonGame, type LichessRawGame } from '../lichess';
+import {
+  getChesscomScopeConfig,
+  isArchiveWithinThreeMonths,
+  parseChesscomGame,
+  type ChesscomRawGame,
+} from '../chesscom';
 
 const SAMPLE_CHESSCOM_PGN = `[Event "Live Chess"]
 [Site "Chess.com"]
@@ -196,5 +201,21 @@ describe('Lichess adapter', () => {
     expect(parseLichessNdjsonGame(shortRaw, 'Tester', 'blitz')).toBeNull();
 
     expect(filterValidGames([], 'blitz', 50)).toEqual([]);
+  });
+
+  it('computes Lichess and Chess.com multi-period scope configs accurately', () => {
+    const now = Date.UTC(2026, 11, 15, 12, 0, 0); // 2026-12-15
+    expect(getLichessQueryConfig('last_50')).toEqual({ fetchMax: 65, cap: 50, sinceMs: null });
+    expect(getLichessQueryConfig('last_100')).toEqual({ fetchMax: 120, cap: 100, sinceMs: null });
+    const l3m = getLichessQueryConfig('last_3_months', undefined, now);
+    expect(l3m.fetchMax).toBe(1500);
+    expect(l3m.sinceMs).toBe(now - 90 * 24 * 60 * 60 * 1000);
+    expect(getLichessQueryConfig('all_time').fetchMax).toBe(2000);
+
+    const c3m = getChesscomScopeConfig('last_3_months', undefined, now);
+    expect(c3m.maxArchives).toBe(4);
+    expect(c3m.cutoffMs).toBe(now - 90 * 24 * 60 * 60 * 1000);
+    expect(isArchiveWithinThreeMonths('2026', '10', now)).toBe(true);
+    expect(isArchiveWithinThreeMonths('2026', '07', now)).toBe(false);
   });
 });

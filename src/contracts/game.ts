@@ -6,6 +6,14 @@ export type Platform = z.infer<typeof PlatformSchema>;
 export const TimeClassSchema = z.enum(['bullet', 'blitz', 'rapid', 'classical']);
 export type TimeClass = z.infer<typeof TimeClassSchema>;
 
+export const AnalysisScopeSchema = z.enum([
+  'last_50',
+  'last_100',
+  'last_3_months',
+  'all_time',
+]);
+export type AnalysisScope = z.infer<typeof AnalysisScopeSchema>;
+
 export const PlayerColorSchema = z.enum(['white', 'black']);
 export type PlayerColor = z.infer<typeof PlayerColorSchema>;
 
@@ -72,7 +80,9 @@ export interface FetchGamesRequest {
   platform: Platform;
   username: string;
   timeClass: TimeClass;
-  limit: number;
+  scope?: AnalysisScope;
+  limit?: number;
   onProgress?: (fetchedCount: number, message: string) => void;
+  shouldStopEarly?: () => boolean;
   signal?: AbortSignal;
 }

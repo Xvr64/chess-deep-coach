@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js';
 import type {
+  AnalysisScope,
   FetchGamesRequest,
   GameResult,
   NormalizedGame,
@@ -36,6 +37,8 @@ export interface ChesscomRawGame {
   black: ChesscomRawPlayer;
 }
 
+const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
+
 const CHESSCOM_DRAW_RESULTS = new Set([
   'agreed',
   'repetition',
@@ -62,6 +65,54 @@ function extractChesscomGameId(url: string, endTime?: number): string {
   if (match?.[1]) return match[1];
   const tail = url.split('/').filter(Boolean).pop() ?? 'unknown';
   return `${tail}-${endTime ?? 0}`;
+}
+
+export function getChesscomScopeConfig(
+  scope: AnalysisScope,
+  explicitLimit?: number,
+  nowMs = Date.now(),
+): {
+  cap: number;
+  maxArchives: number;
+  cutoffMs: number | null;
+  politeDelayMs: number;
+} {
+  if (explicitLimit !== undefined) {
+    return {
+      cap: explicitLimit,
+      maxArchives: 36,
+      cutoffMs: scope === 'last_3_months' ? nowMs - NINETY_DAYS_MS : null,
+      politeDelayMs: 60,
+    };
+  }
+  switch (scope) {
+    case 'last_50':
+      return { cap: 50, maxArchives: 24, cutoffMs: null, politeDelayMs: 40 };
+    case 'last_100':
+      return { cap: 100, maxArchives: 24, cutoffMs: null, politeDelayMs: 40 };
+    case 'last_3_months':
+      return {
+        cap: 1500,
+        maxArchives: 4,
+        cutoffMs: nowMs - NINETY_DAYS_MS,
+        politeDelayMs: 80,
+      };
+    case 'all_time':
+      return { cap: 2000, maxArchives: 36, cutoffMs: null, politeDelayMs: 140 };
+  }
+}
+
+export function isArchiveWithinThreeMonths(
+  yearStr: string,
+  monthStr: string,
+  nowMs = Date.now(),
+): boolean {
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  if (!Number.isInteger(year) || !Number.isInteger(month)) return false;
+  // End of that archive month in UTC
+  const archiveEndMs = Date.UTC(year, month, 0, 23, 59, 59);
+  return archiveEndMs >= nowMs - NINETY_DAYS_MS;
 }
 
 export function parseChesscomGame(
@@ -167,11 +218,45 @@ function parseArchiveYearMonth(archiveUrl: string): { year: string; month: strin
   return { year: match[1], month: match[2] };
 }
 
+function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function fetchChesscomGames(
   req: Omit<FetchGamesRequest, 'platform'> & { apiBase?: string },
 ): Promise<NormalizedGame[]> {
-  const { username, timeClass, limit, onProgress, signal, apiBase = '/api/chesscom' } = req;
+  const {
+    username,
+    timeClass,
+    scope = 'last_100',
+    limit,
+    onProgress,
+    shouldStopEarly,
+    signal,
+    apiBase = '/api/chesscom',
+  } = req;
   const cleanUsername = username.trim();
+  const nowMs = Date.now();
+  const { cap, maxArchives, cutoffMs, politeDelayMs } = getChesscomScopeConfig(
+    scope,
+    limit,
+    nowMs,
+  );
 
   onProgress?.(0, `Récupération des archives Chess.com de ${cleanUsername}...`);
   const archivesRes = await fetchWithRetry(
@@ -193,17 +278,33 @@ export async function fetchChesscomGames(
 
   const archivesJson = (await archivesRes.json()) as { archives?: string[] };
   const archiveUrls = Array.isArray(archivesJson.archives)
-    ? [...archivesJson.archives].reverse()
+    ? [...archivesJson.archives].reverse().slice(0, maxArchives)
     : [];
 
   const collected: NormalizedGame[] = [];
 
-  for (const archiveUrl of archiveUrls) {
+  for (let aIdx = 0; aIdx < archiveUrls.length; aIdx++) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
+    if (shouldStopEarly?.()) {
+      return collected;
+    }
+
+    const archiveUrl = archiveUrls[aIdx]!;
     const ym = parseArchiveYearMonth(archiveUrl);
     if (!ym) continue;
+
+    if (
+      scope === 'last_3_months' &&
+      !isArchiveWithinThreeMonths(ym.year, ym.month, nowMs)
+    ) {
+      break;
+    }
+
+    if (aIdx > 0 && politeDelayMs > 0) {
+      await waitMs(politeDelayMs, signal);
+    }
 
     const monthRes = await fetchWithRetry(
       `${apiBase}?action=month&username=${encodeURIComponent(cleanUsername)}&year=${ym.year}&month=${ym.month}`,
@@ -213,6 +314,9 @@ export async function fetchChesscomGames(
     );
 
     if (monthRes.status === 429) {
+      if (collected.length >= 20) {
+        return collected;
+      }
       throw new RateLimitError('Chess.com', Number(monthRes.headers.get('Retry-After') ?? '2'));
     }
     if (!monthRes.ok) {
@@ -224,18 +328,35 @@ export async function fetchChesscomGames(
       ? [...monthData.games].reverse()
       : [];
 
+    let hitOlderThanCutoff = false;
     for (const rawGame of monthGames) {
+      if (shouldStopEarly?.()) {
+        return collected;
+      }
+      if (cutoffMs !== null && rawGame.end_time !== undefined) {
+        if (rawGame.end_time * 1000 < cutoffMs) {
+          hitOlderThanCutoff = true;
+          continue;
+        }
+      }
+
       const normalized = parseChesscomGame(rawGame, cleanUsername, timeClass);
       if (normalized) {
         collected.push(normalized);
         onProgress?.(
           collected.length,
-          `${collected.length}/${limit} parties Chess.com récupérées (${ym.month}/${ym.year})...`,
+          scope === 'last_50' || scope === 'last_100'
+            ? `${collected.length}/${cap} parties Chess.com récupérées (${ym.month}/${ym.year})...`
+            : `${collected.length} parties Chess.com récupérées (${ym.month}/${ym.year})...`,
         );
-        if (collected.length >= limit) {
+        if (collected.length >= cap) {
           return collected;
         }
       }
+    }
+
+    if (hitOlderThanCutoff && scope === 'last_3_months') {
+      break;
     }
   }
 

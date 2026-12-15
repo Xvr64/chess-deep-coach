@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js';
 import type {
+  AnalysisScope,
   FetchGamesRequest,
   GameResult,
   NormalizedGame,
@@ -51,6 +52,36 @@ export interface LichessRawGame {
     white?: { user?: { name?: string; id?: string }; rating?: number };
     black?: { user?: { name?: string; id?: string }; rating?: number };
   };
+}
+
+const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
+
+export function getLichessQueryConfig(
+  scope: AnalysisScope,
+  explicitLimit?: number,
+  nowMs = Date.now(),
+): {
+  fetchMax: number;
+  cap: number;
+  sinceMs: number | null;
+} {
+  if (explicitLimit !== undefined) {
+    return {
+      fetchMax: Math.min(explicitLimit + 25, 2000),
+      cap: explicitLimit,
+      sinceMs: scope === 'last_3_months' ? nowMs - NINETY_DAYS_MS : null,
+    };
+  }
+  switch (scope) {
+    case 'last_50':
+      return { fetchMax: 65, cap: 50, sinceMs: null };
+    case 'last_100':
+      return { fetchMax: 120, cap: 100, sinceMs: null };
+    case 'last_3_months':
+      return { fetchMax: 1500, cap: 1500, sinceMs: nowMs - NINETY_DAYS_MS };
+    case 'all_time':
+      return { fetchMax: 2000, cap: 2000, sinceMs: null };
+  }
 }
 
 function mapLichessSpeedToTimeClass(speed: string | undefined): TimeClass | null {
@@ -220,9 +251,17 @@ export function parseLichessNdjsonGame(
 export async function fetchLichessGames(
   req: Omit<FetchGamesRequest, 'platform'>,
 ): Promise<NormalizedGame[]> {
-  const { username, timeClass, limit, onProgress, signal } = req;
+  const {
+    username,
+    timeClass,
+    scope = 'last_100',
+    limit,
+    onProgress,
+    shouldStopEarly,
+    signal,
+  } = req;
   const cleanUsername = username.trim();
-  const fetchMax = Math.min(limit + 25, 150);
+  const { fetchMax, cap, sinceMs } = getLichessQueryConfig(scope, limit);
 
   const params = new URLSearchParams({
     max: String(fetchMax),
@@ -232,6 +271,9 @@ export async function fetchLichessGames(
     opening: 'true',
     pgnInJson: 'true',
   });
+  if (sinceMs !== null) {
+    params.set('since', String(Math.floor(sinceMs)));
+  }
 
   const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUsername)}?${params.toString()}`;
   onProgress?.(0, `Connexion à Lichess pour ${cleanUsername}...`);
@@ -269,6 +311,10 @@ export async function fetchLichessGames(
         await reader.cancel().catch(() => undefined);
         throw new DOMException('Aborted', 'AbortError');
       }
+      if (shouldStopEarly?.()) {
+        await reader.cancel().catch(() => undefined);
+        return games;
+      }
 
       const { done, value } = await reader.read();
       if (done) break;
@@ -278,6 +324,10 @@ export async function fetchLichessGames(
       buffer = lines.pop() ?? '';
 
       for (const line of lines) {
+        if (shouldStopEarly?.()) {
+          await reader.cancel().catch(() => undefined);
+          return games;
+        }
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
@@ -287,9 +337,11 @@ export async function fetchLichessGames(
             games.push(normalized);
             onProgress?.(
               games.length,
-              `${games.length}/${limit} parties Lichess récupérées...`,
+              scope === 'last_50' || scope === 'last_100'
+                ? `${games.length}/${cap} parties Lichess récupérées...`
+                : `${games.length} parties Lichess récupérées...`,
             );
-            if (games.length >= limit) {
+            if (games.length >= cap) {
               await reader.cancel().catch(() => undefined);
               return games;
             }
@@ -300,7 +352,7 @@ export async function fetchLichessGames(
       }
     }
 
-    if (buffer.trim() && games.length < limit) {
+    if (buffer.trim() && games.length < cap && !shouldStopEarly?.()) {
       try {
         const parsed = JSON.parse(buffer.trim()) as LichessRawGame;
         const normalized = parseLichessNdjsonGame(parsed, cleanUsername, timeClass);
@@ -314,6 +366,7 @@ export async function fetchLichessGames(
   } else {
     const text = await response.text();
     for (const line of text.split('\n')) {
+      if (shouldStopEarly?.()) return games;
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
@@ -321,7 +374,7 @@ export async function fetchLichessGames(
         const normalized = parseLichessNdjsonGame(parsed, cleanUsername, timeClass);
         if (normalized) {
           games.push(normalized);
-          if (games.length >= limit) break;
+          if (games.length >= cap) break;
         }
       } catch {
         // Ignore malformed lines
