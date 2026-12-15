@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Database, Play, Trash2 } from 'lucide-react';
-import type { AnalysisVolume, Platform, TimeClass } from '../../contracts';
+import type { AnalysisScope, Platform, TimeClass } from '../../contracts';
 import { clearAccountCache, countCachedGamesForAccount } from '../../engine/cache';
 
 export interface AnalysisConfig {
   platform: Platform;
   username: string;
   timeClass: TimeClass;
-  volume: AnalysisVolume;
+  scope: AnalysisScope;
 }
 
 interface ConfigScreenProps {
@@ -24,7 +24,12 @@ const TIME_CLASS_OPTIONS: Array<{ value: TimeClass; label: string }> = [
   { value: 'classical', label: 'Classique' },
 ];
 
-const VOLUME_OPTIONS: AnalysisVolume[] = [30, 50, 100];
+const SCOPE_OPTIONS: Array<{ value: AnalysisScope; label: string }> = [
+  { value: 'last_50', label: '50 dernières' },
+  { value: 'last_100', label: '100 dernières' },
+  { value: 'last_3_months', label: '3 derniers mois' },
+  { value: 'all_time', label: 'All-time' },
+];
 
 export function ConfigScreen({
   initialConfig,
@@ -35,7 +40,7 @@ export function ConfigScreen({
   const [platform, setPlatform] = useState<Platform>(initialConfig.platform);
   const [username, setUsername] = useState<string>(initialConfig.username);
   const [timeClass, setTimeClass] = useState<TimeClass>(initialConfig.timeClass);
-  const [volume, setVolume] = useState<AnalysisVolume>(initialConfig.volume);
+  const [scope, setScope] = useState<AnalysisScope>(initialConfig.scope);
   const [cachedCount, setCachedCount] = useState<number>(0);
   const [clearingCache, setClearingCache] = useState(false);
 
@@ -79,7 +84,7 @@ export function ConfigScreen({
       platform,
       username: username.trim(),
       timeClass,
-      volume,
+      scope,
     });
   }
 
@@ -87,14 +92,14 @@ export function ConfigScreen({
     <section className="max-w-2xl mx-auto">
       <div className="mb-8">
         <p className="text-xs font-mono uppercase tracking-widest text-emerald-400">
-          Multi-Game Chess Telemetry
+          Open-Ended Chess Investigation Engine
         </p>
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-100">
           Chess Deep Coach
         </h1>
         <p className="mt-2 text-sm text-zinc-400 leading-relaxed">
-          Analyse transversale de vos parties récentes via Stockfish 19 WASM dans votre navigateur,
-          détection mathématique de 8 motifs d’erreurs récurrents et rapport de coaching priorisé par impact Elo.
+          Enquête échiquéenne ouverte sur votre historique réel : indexation statistique neutre de toute la période,
+          pistes ciblées par IA, vérification au moteur Stockfish 19 WASM dans votre navigateur et diagnostic sans préjugé.
         </p>
       </div>
 
@@ -152,50 +157,52 @@ export function ConfigScreen({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-          <div>
-            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400 mb-2">
-              Cadence
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {TIME_CLASS_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setTimeClass(opt.value)}
-                  className={`rounded-lg border px-3 py-2 text-xs font-medium transition cursor-pointer ${
-                    timeClass === opt.value
-                      ? 'border-emerald-500/80 bg-emerald-500/10 text-emerald-300'
-                      : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        <div>
+          <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400 mb-2">
+            Cadence
+          </label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {TIME_CLASS_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setTimeClass(opt.value)}
+                className={`rounded-lg border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                  timeClass === opt.value
+                    ? 'border-emerald-500/80 bg-emerald-500/10 text-emerald-300'
+                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
+        </div>
 
-          <div>
-            <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400 mb-2">
-              Volume de parties récentes
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {VOLUME_OPTIONS.map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => setVolume(v)}
-                  className={`rounded-lg border px-3 py-2 text-xs font-mono font-semibold transition cursor-pointer ${
-                    volume === v
-                      ? 'border-emerald-500/80 bg-emerald-500/10 text-emerald-300'
-                      : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
+        <div>
+          <label className="block text-xs font-medium uppercase tracking-wider text-zinc-400 mb-2">
+            Portée de l’enquête
+          </label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {SCOPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setScope(opt.value)}
+                className={`rounded-lg border px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                  scope === opt.value
+                    ? 'border-emerald-500/80 bg-emerald-500/10 text-emerald-300'
+                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
+          <p className="mt-2 text-xs text-zinc-500 leading-relaxed">
+            Jusqu’à 100 parties, Stockfish analyse 100 % de l’échantillon. Au-delà de 100 parties (3 mois / All-time),
+            toute la période est d’abord indexée statistiquement puis l’IA cible Stockfish sur les parties les plus révélatrices + vos 40 parties les plus récentes.
+          </p>
         </div>
 
         {cachedCount > 0 && (
@@ -231,7 +238,7 @@ export function ConfigScreen({
           className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-500 px-5 py-3 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
         >
           <Play className="w-4 h-4 fill-current" />
-          {isBusy ? 'Analyse en cours...' : 'Lancer l’analyse'}
+          {isBusy ? 'Enquête en cours...' : 'Lancer l’analyse'}
         </button>
       </form>
     </section>

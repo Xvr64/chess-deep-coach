@@ -1,126 +1,100 @@
 import {
-  AggregatedReportPayloadSchema,
   COACH_REPORT_JSON_SCHEMA,
   CoachReportSchema,
-  type AggregatedReportPayload,
+  CoachV2RequestPayloadSchema,
   type CoachReport,
+  type CoachV2RequestPayload,
 } from '../../src/contracts';
-
-interface Env {
-  GEMINI_API_KEY?: string;
-  LLM_MODEL?: string;
-}
+import {
+  DEFAULT_LLM_MODEL,
+  callGeminiStructured,
+  checkIpRateLimit,
+  jsonResponse,
+  verifyOptionalTurnstile,
+  type BaseAiEnv,
+} from './_rateLimit';
 
 const MAX_BODY_BYTES = 153_600; // 150 KB
-const DEFAULT_LLM_MODEL = 'gemini-4-neon';
 
-const SYSTEM_INSTRUCTION = `Tu es un entraîneur d'échecs titré FIDE (Grand Maître / Maître International) spécialisé dans l'analyse statistique multi-parties.
+const COACH_SYSTEM_PROMPT = `Tu es un entraîneur d'échecs titré FIDE (Grand Maître / Maître International) réalisant l'ÉTAPE 2 d'une enquête libre multi-parties.
 Langue de réponse : FRANÇAIS exclusivement.
-Ton style : direct, exigeant, chirurgical, concret, orienté progrès Elo réel. Zéro flatterie, zéro formule creuse du type « continue tes efforts ».
+Ton style : direct, exigeant, chirurgical, concret, orienté progrès Elo réel. Zéro flatterie, zéro formule creuse.
 
-RÈGLE D'OR ANTI-HALLUCINATION (ABSOLUE) :
-1. Tu as l'interdiction totale d'inventer des coups, des variantes, des cases, des statistiques, des ouvertures, des scores Elo ou des exemples qui ne figurent pas explicitement dans le JSON fourni.
-2. Tu dois référencer les parties et positions concrètes UNIQUEMENT par leur identifiant exact \`exampleId\` (ex: "EX-01", "EX-02") présent dans \`rankedPatterns[].examples\` ou \`openingWeaknesses[].example\`. L'interface hydrate automatiquement les échiquiers interactifs à partir de ces \`exampleId\`.
-3. Classe tes axes d'amélioration par impact cumulé réel en Win% (\`totalWinLossImpact\`) tel que mesuré dans le JSON.
-4. Dans \`next20GamesActionPlan\`, donne exactement 3 règles opérationnelles concrètes, vérifiables et applicables immédiatement dès les 20 prochaines parties.`;
+LIBERTÉ TOTALE DE DIAGNOSTIC :
+Tu n'es limité à aucune liste prédéfinie de motifs. Croise :
+1. \`macroIndex\` : l'index statistique neutre complet de toute la période (répertoire par couleur/1er coup/ECO, positions récurrentes, types de finales, roques, durées, psychologie/tilt, évolution chronologique).
+2. \`investigationPlan\` & \`trackMatchSummaries\` : les pistes d'enquête choisies à l'Étape 1. Dis explicitement pour chaque piste si Stockfish la CONFIRME, la NUANCE ou la RÉFUTE.
+3. \`microTelemetrySummary\` & \`criticalMoments\` : les preuves géométriques et positionnelles objectives extraites après Stockfish MultiPV 3 (\`boardStateDiff\` et \`objectiveFacts\`).
 
-function jsonResponse(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-    },
-  });
-}
+RÈGLE D'OR ANTI-HALLUCINATION (NON NÉGOCIABLE) :
+1. Interdiction absolue d'inventer des chiffres, des coups, des variantes, des cases ou des ouvertures absents du JSON reçu.
+2. Chaque exemple concret cité DOIT référencer uniquement un \`exampleId\` exact figurant dans \`criticalMoments\` (ex. "EX-01"). L'interface hydrate automatiquement les échiquiers interactifs correspondants.
+3. Ne prétends jamais une tendance statistique si l'effectif indiqué n'est pas significatif (\`statisticallyMeaningful: false\`), et cite toujours le nombre réel de parties.
+4. Dans \`next20GamesActionPlan\`, donne 3 à 5 règles opérationnelles strictes et vérifiables dès les 20 prochaines parties.`;
 
-interface InteractionContentPart {
-  type?: string;
-  text?: string;
-}
-
-interface InteractionStep {
-  type?: string;
-  content?: InteractionContentPart[];
-}
-
-interface InteractionResponse {
-  id?: string;
-  status?: string;
-  output_text?: string;
-  steps?: InteractionStep[];
-  error?: { message?: string };
-}
-
-function extractOutputText(interaction: InteractionResponse): string {
-  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
-    return interaction.output_text;
-  }
-  const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const step = steps[i];
-    if (step?.type === 'model_output' && Array.isArray(step.content)) {
-      const texts = step.content
-        .filter((c) => c.type === 'text' && typeof c.text === 'string')
-        .map((c) => c.text!);
-      if (texts.length > 0) {
-        return texts.join('');
-      }
+function sanitizeReportExampleIds(
+  report: CoachReport,
+  payload: CoachV2RequestPayload,
+): CoachReport {
+  const validIds = new Set(payload.criticalMoments.map((m) => m.exampleId));
+  const idsByTrack = new Map<string, string[]>();
+  for (const m of payload.criticalMoments) {
+    for (const t of m.trackIds) {
+      const list = idsByTrack.get(t) ?? [];
+      list.push(m.exampleId);
+      idsByTrack.set(t, list);
     }
   }
-  return '';
-}
-
-function sanitizeExampleIds(
-  report: CoachReport,
-  payload: AggregatedReportPayload,
-): CoachReport {
-  const validIds = new Set<string>();
-  const idsByPattern = new Map<string, string[]>();
-
-  for (const rp of payload.rankedPatterns) {
-    const ids = rp.examples.map((e) => e.exampleId);
-    idsByPattern.set(rp.patternId, ids);
-    for (const id of ids) validIds.add(id);
-  }
-  const openingIds: string[] = [];
-  for (const ow of payload.openingWeaknesses) {
-    validIds.add(ow.example.exampleId);
-    openingIds.push(ow.example.exampleId);
-  }
+  const fallbackIds = payload.criticalMoments.slice(0, 2).map((m) => m.exampleId);
 
   return {
     ...report,
-    topImprovementAxes: report.topImprovementAxes.map((axis) => {
-      const filtered = axis.exampleIds.filter((id) => validIds.has(id));
-      const fallback = idsByPattern.get(axis.patternId) ?? [];
+    investigationFindings: report.investigationFindings.map((f) => {
+      const filtered = f.exampleIds.filter((id) => validIds.has(id));
+      const trackIds = idsByTrack.get(f.trackId) ?? [];
       return {
-        ...axis,
-        exampleIds: filtered.length > 0 ? filtered : fallback.slice(0, 2),
+        ...f,
+        exampleIds: filtered.length > 0 ? filtered : trackIds.slice(0, 2),
       };
     }),
-    openingTrapReport: {
-      ...report.openingTrapReport,
-      items: report.openingTrapReport.items.map((item) => {
-        const filtered = item.exampleIds.filter((id) => validIds.has(id));
-        const matchOw = payload.openingWeaknesses.find(
-          (ow) => ow.eco === item.eco || ow.openingName === item.openingName,
-        );
-        return {
-          ...item,
-          exampleIds:
-            filtered.length > 0
-              ? filtered
-              : matchOw
-                ? [matchOw.example.exampleId]
-                : openingIds.slice(0, 1),
-        };
-      }),
+    discoveredWeaknesses: report.discoveredWeaknesses.map((w) => {
+      const filtered = w.exampleIds.filter((id) => validIds.has(id));
+      return {
+        ...w,
+        exampleIds: filtered.length > 0 ? filtered : fallbackIds,
+      };
+    }),
+    repertoireAndTrapsReport: {
+      ...report.repertoireAndTrapsReport,
+      keyLeaks: report.repertoireAndTrapsReport.keyLeaks.map((leak) => ({
+        ...leak,
+        exampleIds: leak.exampleIds.filter((id) => validIds.has(id)),
+      })),
     },
   };
 }
 
-export const onRequestPost: PagesFunction<Env> = async (context) => {
+export const onRequestPost: PagesFunction<BaseAiEnv> = async (context) => {
+  const rate = await checkIpRateLimit(context.request, 'coach', 15, 3600);
+  if (!rate.allowed) {
+    return jsonResponse(
+      {
+        error: 'RATE_LIMITED',
+        message: 'Limite horaire atteinte pour /api/coach.',
+      },
+      429,
+      { 'Retry-After': '60' },
+    );
+  }
+
+  const turnstileOk = await verifyOptionalTurnstile(context.request, context.env);
+  if (!turnstileOk) {
+    return jsonResponse(
+      { error: 'TURNSTILE_FAILED', message: 'Vérification anti-bot refusée.' },
+      403,
+    );
+  }
+
   const contentLengthHeader = context.request.headers.get('Content-Length');
   if (contentLengthHeader) {
     const declaredLen = Number(contentLengthHeader);
@@ -133,8 +107,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   }
 
   const rawBody = await context.request.text();
-  const actualBytes = new TextEncoder().encode(rawBody).byteLength;
-  if (actualBytes > MAX_BODY_BYTES) {
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
     return jsonResponse(
       { error: 'PAYLOAD_TOO_LARGE', message: 'Le payload dépasse la limite de 150 KB.' },
       413,
@@ -151,12 +124,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     );
   }
 
-  const payloadResult = AggregatedReportPayloadSchema.safeParse(parsedJson);
+  const payloadResult = CoachV2RequestPayloadSchema.safeParse(parsedJson);
   if (!payloadResult.success) {
     return jsonResponse(
       {
         error: 'INVALID_PAYLOAD',
-        message: 'Le payload agrégé ne respecte pas le contrat Zod.',
+        message: 'Le payload V2 ne respecte pas le contrat Zod.',
         issues: payloadResult.error.issues.slice(0, 5),
       },
       400,
@@ -168,8 +141,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonResponse(
       {
         error: 'GEMINI_API_KEY_MISSING',
-        message:
-          'La variable secrète GEMINI_API_KEY n’est pas configurée côté Cloudflare Pages. Le rapport déterministe complet reste affiché ci-dessous.',
+        message: 'La clé GEMINI_API_KEY n’est pas configurée côté serveur.',
       },
       503,
     );
@@ -179,58 +151,28 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const payload = payloadResult.data;
 
   try {
-    const geminiRes = await fetch(
-      'https://generativelanguage.googleapis.com/v1/interactions',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          model,
-          store: false,
-          system_instruction: SYSTEM_INSTRUCTION,
-          input: `Voici les statistiques agrégées et prouvées mathématiquement du joueur. Produis le rapport de coaching JSON strict :\n${JSON.stringify(payload)}`,
-          generation_config: {
-            thinking_level: 'medium',
-            max_output_tokens: 8192,
-          },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: COACH_REPORT_JSON_SCHEMA,
-          },
-        }),
-      },
-    );
+    const llmRes = await callGeminiStructured({
+      apiKey,
+      model,
+      systemInstruction: COACH_SYSTEM_PROMPT,
+      inputText: `Voici l'index neutre complet, les pistes d'enquête et les preuves Stockfish + télémétrie positionnelle. Produis le rapport final JSON :\n${JSON.stringify(payload)}`,
+      jsonSchema: COACH_REPORT_JSON_SCHEMA,
+      thinkingLevel: 'medium',
+      maxOutputTokens: 8192,
+    });
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text().catch(() => '');
+    if (!llmRes.ok) {
       return jsonResponse(
-        {
-          error: 'LLM_UPSTREAM_ERROR',
-          message: `Erreur Gemini API (${geminiRes.status}) : ${errText.slice(0, 200)}`,
-        },
-        502,
+        { error: 'LLM_UPSTREAM_ERROR', message: llmRes.message },
+        llmRes.status === 429 ? 429 : 502,
       );
     }
 
-    const interaction = (await geminiRes.json()) as InteractionResponse;
-    const outputText = extractOutputText(interaction);
-    if (!outputText) {
-      return jsonResponse(
-        {
-          error: 'LLM_EMPTY_RESPONSE',
-          message: 'Réponse vide du modèle Gemini.',
-        },
-        502,
-      );
-    }
-
-    const parsedReportJson = JSON.parse(outputText) as unknown;
-    const validatedReport = CoachReportSchema.parse(parsedReportJson);
-    const sanitized = sanitizeExampleIds(validatedReport, payload);
+    const validatedReport = CoachReportSchema.parse({
+      ...(JSON.parse(llmRes.text) as Record<string, unknown>),
+      reportSource: 'ai',
+    });
+    const sanitized = sanitizeReportExampleIds(validatedReport, payload);
 
     return jsonResponse({ report: sanitized, model }, 200);
   } catch (err) {

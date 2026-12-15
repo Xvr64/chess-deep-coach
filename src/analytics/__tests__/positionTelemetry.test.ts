@@ -84,9 +84,6 @@ function makeMomentFromFen(opts: {
 
 describe('positionTelemetry on real legal FENs', () => {
   it('detects bishop pair loss and doubled/isolated pawn creation in BoardStateDiff', () => {
-    // White has Bishop pair (c1, b3) and plays Bxb6? Or White plays Bxc6 bxc6 giving up the bishop pair when Be3 kept it!
-    const fen = 'r1bq1rk1/ppp2ppp/2n2n2/3p4/3P4/1B3N2/PPP2PPP/RNBQ1RK1 w - - 0 10';
-    // Wait: b3-a4? Let's put White Bishop on b5 pinning Nc6!
     const fenBxb5 = 'r1bq1rk1/ppp2ppp/2n2n2/1B1p4/3P4/5N2/PPP1BPPP/RN1Q1RK1 w - - 0 10';
     // White has Bishops on b5 and e2. Played: Bxc6 (b5c6), Black bxc6. Best: Nc3 (b1c3) keeping bishop pair!
     const moment = makeMomentFromFen({

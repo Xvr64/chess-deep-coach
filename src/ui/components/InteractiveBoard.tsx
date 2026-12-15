@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Chessboard } from 'react-chessboard';
-import { Clock, ExternalLink } from 'lucide-react';
-import type { CoachingExample } from '../../contracts';
+import { CheckSquare, Clock, ExternalLink } from 'lucide-react';
+import type { CriticalMomentTelemetry } from '../../contracts';
 import { getDisplayPositionForExample } from '../../analytics/boardUtils';
 import { formatEvalShort } from '../../engine/winProbability';
 
 interface InteractiveBoardProps {
-  example: CoachingExample;
+  example: CriticalMomentTelemetry;
 }
 
 type BoardViewMode = 'before' | 'played' | 'best';
@@ -52,7 +52,7 @@ export function InteractiveBoard({ example }: InteractiveBoardProps) {
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono font-semibold text-emerald-300">
             {example.exampleId}
           </span>
@@ -62,6 +62,11 @@ export function InteractiveBoard({ example }: InteractiveBoardProps) {
           <span className="rounded bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 font-mono font-semibold text-rose-300">
             -{example.winLoss.toFixed(1)}% Win
           </span>
+          {example.pvGapWin !== null && (
+            <span className="rounded bg-zinc-800/80 px-2 py-0.5 font-mono text-zinc-300">
+              Écart PV1/PV2 : +{example.pvGapWin.toFixed(1)}%
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
@@ -155,7 +160,7 @@ export function InteractiveBoard({ example }: InteractiveBoardProps) {
             </div>
           </div>
 
-          <div className="space-y-1.5 font-mono">
+          <div className="space-y-1 font-mono">
             <p className="text-emerald-300">
               <span className="text-zinc-500">Meilleure suite : </span>
               {example.bestPvSan.join(' ') || example.bestSan}
@@ -168,9 +173,19 @@ export function InteractiveBoard({ example }: InteractiveBoardProps) {
             )}
           </div>
 
-          <p className="text-zinc-300 leading-relaxed border-l-2 border-zinc-700 pl-2.5">
-            {example.detectorNote}
-          </p>
+          <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3 space-y-1.5">
+            <p className="text-[11px] font-mono uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <CheckSquare className="w-3.5 h-3.5" />
+              Preuves objectives Stockfish
+            </p>
+            <ul className="space-y-1 text-zinc-300">
+              {example.objectiveFacts.map((fact, idx) => (
+                <li key={idx} className="leading-relaxed">
+                  • {fact}
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       </div>
     </div>

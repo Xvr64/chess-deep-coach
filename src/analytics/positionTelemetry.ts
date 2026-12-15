@@ -69,7 +69,6 @@ function countPawnFiles(chess: Chess, color: Color): number[] {
 }
 
 function countPassedPawns(chess: Chess, color: Color): number {
-  const opp = oppositeChessColor(color);
   const myPawns: Array<{ file: number; rank: number }> = [];
   const oppPawns: Array<{ file: number; rank: number }> = [];
 
