@@ -107,7 +107,7 @@ export const onRequestPost: PagesFunction<BaseAiEnv> = async (context) => {
       inputText: `Voici le NeutralMacroIndex du joueur (portée : ${reqValidation.data.scope}, budget moteur : ${reqValidation.data.maxTargetGames} parties ciblées max). Choisis 3 à 5 pistes d'enquête :\n${JSON.stringify(reqValidation.data.macroIndex)}`,
       jsonSchema: INVESTIGATION_PLAN_JSON_SCHEMA,
       thinkingLevel: 'medium',
-      maxOutputTokens: 4096,
+      maxOutputTokens: 8192,
     });
 
     if (!llmRes.ok) {

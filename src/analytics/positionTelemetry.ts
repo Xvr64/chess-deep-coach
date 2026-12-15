@@ -421,18 +421,24 @@ export function computeBoardStateDiffAndFacts(moment: KeyMoment): {
 
   // Build crisp, strictly verified factual observations
   const facts: string[] = [];
+  const matGap = diff.playedPvMaterialDelta - diff.bestPvMaterialDelta;
 
   if (moment.bestSecondGapWin !== null && moment.bestSecondGapWin >= 12) {
     facts.push(
       `Coup critique unique manqué : écart PV1 (${moment.bestSan}) vs PV2 de +${moment.bestSecondGapWin.toFixed(1)}% Win`,
     );
-  } else if (moment.bestSecondGapWin !== null && moment.bestSecondGapWin < 8) {
-    facts.push(
-      `Choix stratégique / positionnel : écart PV1/PV2 modéré (${moment.bestSecondGapWin.toFixed(1)}% Win)`,
-    );
+  } else if (moment.bestSecondGapWin !== null && moment.bestSecondGapWin < 12) {
+    if (matGap > -2 && moment.winLoss < 25) {
+      facts.push(
+        `Erreur stratégique / positionnelle : écart PV1/PV2 modéré (${moment.bestSecondGapWin.toFixed(1)}% Win)`,
+      );
+    } else {
+      facts.push(
+        `Gaffe lourde alors que plusieurs coups sûrs existaient (écart PV1/PV2 : ${moment.bestSecondGapWin.toFixed(1)}%)`,
+      );
+    }
   }
 
-  const matGap = diff.playedPvMaterialDelta - diff.bestPvMaterialDelta;
   if (matGap <= -2) {
     facts.push(
       `Bilan matériel PV défavorable (${diff.playedPvMaterialDelta >= 0 ? '+' : ''}${diff.playedPvMaterialDelta} pts vs ${diff.bestPvMaterialDelta >= 0 ? '+' : ''}${diff.bestPvMaterialDelta} pts sur ${moment.bestSan})`,
@@ -644,7 +650,7 @@ export function extractPositionTelemetry(input: {
     const trackIds = trackIdsByGameId.get(game.id) ?? [];
     for (const km of game.keyMoments) {
       if (km.bestSecondGapWin !== null) {
-        if (km.bestSecondGapWin >= 12) {
+        if (km.bestSecondGapWin >= 12 || km.winLoss >= 25) {
           tacticalErrorsCount++;
           tacticalWinLoss += km.winLoss;
         } else {

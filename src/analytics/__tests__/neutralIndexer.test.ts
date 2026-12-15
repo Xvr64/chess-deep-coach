@@ -1,7 +1,11 @@
 import { Chess } from 'chess.js';
 import { describe, expect, it } from 'vitest';
 import type { GameResult, NormalizedGame, NormalizedMove, PlayerColor } from '../../contracts';
-import { classifyEndgameTypeFromFen, indexGamesNeutrally } from '../neutralIndexer';
+import {
+  classifyEndgameTypeFromFen,
+  indexGamesNeutrally,
+  normalizeTermination,
+} from '../neutralIndexer';
 
 function buildGameFromSan(opts: {
   id: string;
@@ -158,5 +162,127 @@ describe('neutralIndexer', () => {
     // Statistical significance flag: 4 total games < 8 => false
     expect(macroIndex.playerMeta.overall.statisticallyMeaningful).toBe(false);
     expect(macroIndex.psychologyAndContext.afterLosingStreak2Plus.games).toBe(1);
+  });
+
+  it('classifies rook_and_minor, queen_endgame, minor_pieces, heavy_pieces and normalizes terminations', () => {
+    expect(classifyEndgameTypeFromFen('4r1k1/5ppp/5n2/8/8/8/5PPP/3R1BK1 w - - 0 35')).toBe('rook_and_minor');
+    expect(classifyEndgameTypeFromFen('3q2k1/5ppp/8/8/8/8/5PPP/3Q2K1 w - - 0 40')).toBe('queen_endgame');
+    expect(classifyEndgameTypeFromFen('4nbk1/5ppp/8/8/8/8/5PPP/2B2NK1 w - - 0 35')).toBe('minor_pieces');
+    expect(classifyEndgameTypeFromFen('3q2k1/5ppp/5n2/8/8/5N2/5PPP/3Q2K1 w - - 0 35')).toBe('heavy_pieces');
+
+    expect(normalizeTermination('Checkmate')).toBe('checkmate');
+    expect(normalizeTermination('Black resigned')).toBe('resignation');
+    expect(normalizeTermination('White won on time')).toBe('timeout');
+    expect(normalizeTermination('Flagged')).toBe('timeout');
+    expect(normalizeTermination('Game abandoned')).toBe('abandoned');
+    expect(normalizeTermination('Draw by repetition')).toBe('other');
+  });
+
+  it('detects all castling types and exact statisticallyMeaningful threshold (7 vs 8 games)', () => {
+    const sameSide = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O', 'Nf6', 'd3', 'O-O'];
+    const playerUncastled = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'd3', 'Bc5', 'Bg5', 'O-O'];
+    const oppUncastled = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O', 'd6', 'd3', 'Bg4'];
+    const bothUncastled = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'd3', 'd6', 'Nc3', 'Nf6'];
+
+    const sevenGames: NormalizedGame[] = [
+      buildGameFromSan({ id: 'c1', playedAt: '2026-12-01T10:00:00Z', playerColor: 'white', result: 'win', sanMoves: sameSide }),
+      buildGameFromSan({ id: 'c2', playedAt: '2026-12-01T11:00:00Z', playerColor: 'white', result: 'loss', sanMoves: playerUncastled }),
+      buildGameFromSan({ id: 'c3', playedAt: '2026-12-01T12:00:00Z', playerColor: 'white', result: 'win', sanMoves: oppUncastled }),
+      buildGameFromSan({ id: 'c4', playedAt: '2026-12-01T13:00:00Z', playerColor: 'white', result: 'draw', sanMoves: bothUncastled }),
+      buildGameFromSan({ id: 'c5', playedAt: '2026-12-01T14:00:00Z', playerColor: 'white', result: 'win', sanMoves: sameSide }),
+      buildGameFromSan({ id: 'c6', playedAt: '2026-12-01T15:00:00Z', playerColor: 'white', result: 'loss', sanMoves: sameSide }),
+      buildGameFromSan({ id: 'c7', playedAt: '2026-12-01T16:00:00Z', playerColor: 'white', result: 'win', sanMoves: sameSide }),
+    ];
+
+    const res7 = indexGamesNeutrally(sevenGames, {
+      username: 'TestPlayer',
+      platform: 'lichess',
+      timeClass: 'blitz',
+      scope: 'last_100',
+    });
+    expect(res7.macroIndex.playerMeta.overall.statisticallyMeaningful).toBe(false);
+    expect(res7.records.find((r) => r.gameId === 'c1')!.castlingType).toBe('same_side');
+    expect(res7.records.find((r) => r.gameId === 'c2')!.castlingType).toBe('player_uncastled');
+    expect(res7.records.find((r) => r.gameId === 'c3')!.castlingType).toBe('opponent_uncastled');
+    expect(res7.records.find((r) => r.gameId === 'c4')!.castlingType).toBe('both_uncastled');
+
+    const eightGames = [
+      ...sevenGames,
+      buildGameFromSan({ id: 'c8', playedAt: '2026-12-01T17:00:00Z', playerColor: 'white', result: 'win', sanMoves: sameSide }),
+    ];
+    const res8 = indexGamesNeutrally(eightGames, {
+      username: 'TestPlayer',
+      platform: 'lichess',
+      timeClass: 'blitz',
+      scope: 'last_100',
+    });
+    expect(res8.macroIndex.playerMeta.overall.statisticallyMeaningful).toBe(true);
+  });
+
+  it('builds monthly chronological evolution for last_3_months and 3-thirds for last_50', () => {
+    const line = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O', 'Nf6', 'd3', 'O-O'];
+    const games: NormalizedGame[] = [
+      buildGameFromSan({ id: 'm1', playedAt: '2026-10-05T10:00:00Z', playerColor: 'white', result: 'win', sanMoves: line, playerRating: 1500 }),
+      buildGameFromSan({ id: 'm2', playedAt: '2026-10-15T10:00:00Z', playerColor: 'white', result: 'win', sanMoves: line, playerRating: 1520 }),
+      buildGameFromSan({ id: 'm3', playedAt: '2026-11-05T10:00:00Z', playerColor: 'white', result: 'loss', sanMoves: line, playerRating: 1510 }),
+      buildGameFromSan({ id: 'm4', playedAt: '2026-12-05T10:00:00Z', playerColor: 'white', result: 'draw', sanMoves: line, playerRating: 1530 }),
+      buildGameFromSan({ id: 'm5', playedAt: '2026-12-10T10:00:00Z', playerColor: 'white', result: 'win', sanMoves: line, playerRating: 1550 }),
+      buildGameFromSan({ id: 'm6', playedAt: '2026-12-12T10:00:00Z', playerColor: 'white', result: 'loss', sanMoves: line, playerRating: 1540 }),
+    ];
+
+    const monthly = indexGamesNeutrally(games, {
+      username: 'TestPlayer',
+      platform: 'lichess',
+      timeClass: 'blitz',
+      scope: 'last_3_months',
+    });
+    expect(monthly.macroIndex.chronologicalEvolution.map((c) => c.label)).toEqual([
+      '2026-10',
+      '2026-11',
+      '2026-12',
+    ]);
+    expect(monthly.macroIndex.chronologicalEvolution[0]!.scorePct).toBe(100);
+    expect(monthly.macroIndex.chronologicalEvolution[1]!.scorePct).toBe(0);
+
+    const thirds = indexGamesNeutrally(games, {
+      username: 'TestPlayer',
+      platform: 'lichess',
+      timeClass: 'blitz',
+      scope: 'last_50',
+    });
+    expect(thirds.macroIndex.chronologicalEvolution.map((c) => c.label)).toEqual([
+      'Tiers 1 (ancien)',
+      'Tiers 2 (médian)',
+      'Tiers 3 (récent)',
+    ]);
+    expect(thirds.macroIndex.chronologicalEvolution[0]!.games).toBe(2);
+  });
+
+  it('tracks ratingDiff buckets, quickLossRatePct (<= 20 moves), and lowTimeGames', () => {
+    const shortLine = ['e4', 'e5', 'Qh5', 'Nc6', 'Bc4', 'Nf6', 'Qxf7'];
+    const normalLine = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O', 'Nf6', 'd3', 'O-O'];
+
+    const games: NormalizedGame[] = [
+      buildGameFromSan({ id: 'r1', playedAt: '2026-12-01T10:00:00Z', playerColor: 'black', result: 'loss', sanMoves: shortLine, playerRating: 1600, opponentRating: 1700, lowClockAtEnd: true }),
+      buildGameFromSan({ id: 'r2', playedAt: '2026-12-01T12:00:00Z', playerColor: 'white', result: 'win', sanMoves: normalLine, playerRating: 1600, opponentRating: 1610 }),
+      buildGameFromSan({ id: 'r3', playedAt: '2026-12-01T14:00:00Z', playerColor: 'white', result: 'win', sanMoves: normalLine, playerRating: 1600, opponentRating: 1500 }),
+    ];
+
+    const { macroIndex } = indexGamesNeutrally(games, {
+      username: 'TestPlayer',
+      platform: 'lichess',
+      timeClass: 'blitz',
+      scope: 'last_50',
+    });
+
+    expect(macroIndex.psychologyAndContext.vsHigherRated.games).toBe(1);
+    expect(macroIndex.psychologyAndContext.vsHigherRated.scorePct).toBe(0);
+    expect(macroIndex.psychologyAndContext.vsSimilarRated.games).toBe(1);
+    expect(macroIndex.psychologyAndContext.vsSimilarRated.scorePct).toBe(100);
+    expect(macroIndex.psychologyAndContext.vsLowerRated.games).toBe(1);
+    expect(macroIndex.psychologyAndContext.vsLowerRated.scorePct).toBe(100);
+    expect(macroIndex.psychologyAndContext.lowTimeGames.games).toBe(1);
+    expect(macroIndex.psychologyAndContext.normalTimeGames.games).toBe(2);
+    expect(macroIndex.playerMeta.overall.quickLossRatePct).toBe(33.3);
   });
 });

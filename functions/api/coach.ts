@@ -158,7 +158,7 @@ export const onRequestPost: PagesFunction<BaseAiEnv> = async (context) => {
       inputText: `Voici l'index neutre complet, les pistes d'enquête et les preuves Stockfish + télémétrie positionnelle. Produis le rapport final JSON :\n${JSON.stringify(payload)}`,
       jsonSchema: COACH_REPORT_JSON_SCHEMA,
       thinkingLevel: 'medium',
-      maxOutputTokens: 8192,
+      maxOutputTokens: 16384,
     });
 
     if (!llmRes.ok) {

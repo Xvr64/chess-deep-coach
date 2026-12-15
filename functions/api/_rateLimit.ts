@@ -127,25 +127,43 @@ interface InteractionStep {
 }
 
 interface InteractionResponse {
+  status?: string;
+  error?: { message?: string; code?: string } | string;
   output_text?: string;
   steps?: InteractionStep[];
 }
 
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+  }
+  return trimmed;
+}
+
 function extractInteractionText(interaction: InteractionResponse): string {
   if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
-    return interaction.output_text;
+    return stripJsonCodeFences(interaction.output_text);
   }
   const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
+  const trailingTexts: string[] = [];
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
     if (step?.type === 'model_output' && Array.isArray(step.content)) {
       const texts = step.content
         .filter((c) => c.type === 'text' && typeof c.text === 'string')
         .map((c) => c.text!);
-      if (texts.length > 0) return texts.join('');
+      if (texts.length > 0) {
+        trailingTexts.unshift(texts.join(''));
+      }
+    } else if (trailingTexts.length > 0) {
+      break;
     }
   }
-  return '';
+  return stripJsonCodeFences(trailingTexts.join(''));
 }
 
 export async function callGeminiStructured(opts: {
@@ -188,17 +206,22 @@ export async function callGeminiStructured(opts: {
     return {
       ok: false,
       status: res.status,
-      message: `Erreur Gemini API (${res.status}) : ${errText.slice(0, 200)}`,
+      message: `Erreur Gemini API (${res.status}) : ${errText.slice(0, 800)}`,
     };
   }
 
   const interaction = (await res.json()) as InteractionResponse;
   const text = extractInteractionText(interaction);
   if (!text) {
+    const errSummary =
+      typeof interaction.error === 'string'
+        ? interaction.error
+        : interaction.error?.message || interaction.error?.code || '';
+    const statusInfo = interaction.status ? `status=${interaction.status}` : 'status=unknown';
     return {
       ok: false,
       status: 502,
-      message: 'Réponse vide du modèle Gemini.',
+      message: `Réponse vide du modèle Gemini (${statusInfo}${errSummary ? `, ${errSummary}` : ''}).`,
     };
   }
 

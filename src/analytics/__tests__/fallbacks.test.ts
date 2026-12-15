@@ -5,7 +5,9 @@ import {
   ENGINE_VERSION,
   InvestigationPlanSchema,
   type AnalyzedGame,
+  type NeutralMacroIndex,
   type NormalizedGame,
+  type ScoreStat,
 } from '../../contracts';
 import { buildFallbackCoachReport } from '../fallbackCoach';
 import { buildFallbackInvestigationPlan } from '../fallbackInvestigator';
@@ -158,6 +160,155 @@ describe('V2 deterministic fallbacks', () => {
       for (const id of f.exampleIds) {
         expect(examplesById[id]).toBeDefined();
       }
+    }
+  });
+});
+
+function makeStat(
+  games: number,
+  scorePct: number,
+  statisticallyMeaningful: boolean,
+  quickLossRatePct = 10,
+): ScoreStat {
+  const wins = Math.round((games * scorePct) / 100);
+  const losses = Math.max(0, games - wins);
+  return {
+    games,
+    wins,
+    draws: 0,
+    losses,
+    scorePct,
+    avgMoves: 32,
+    quickLossRatePct,
+    statisticallyMeaningful,
+  };
+}
+
+function makeBaseMacroIndex(overallScorePct: number, overallGames = 60): NeutralMacroIndex {
+  const neutral = makeStat(overallGames, overallScorePct, overallGames >= 8);
+  return {
+    playerMeta: {
+      username: 'EricRosenTest',
+      platform: 'lichess',
+      timeClass: 'blitz',
+      scope: 'last_100',
+      totalGamesIndexed: overallGames,
+      dateRangeStart: '2026-10-01',
+      dateRangeEnd: '2026-12-15',
+      averageRating: 2400,
+      overall: neutral,
+      white: makeStat(Math.floor(overallGames / 2), overallScorePct, overallGames >= 16),
+      black: makeStat(Math.ceil(overallGames / 2), overallScorePct, overallGames >= 16),
+    },
+    chronologicalEvolution: [{ label: 'T1', games: overallGames, scorePct: overallScorePct, avgRating: 2400 }],
+    repertoire: { white: [], black: [], recurringEarlyPositions: [] },
+    endgameMatrix: [],
+    gameStructure: { durationBuckets: [], castlingStats: [], lossTerminations: [] },
+    psychologyAndContext: {
+      afterWin: neutral,
+      afterLoss: neutral,
+      afterLosingStreak2Plus: neutral,
+      sessionEarly1To3: neutral,
+      sessionLate4Plus: neutral,
+      vsHigherRated: neutral,
+      vsSimilarRated: neutral,
+      vsLowerRated: neutral,
+      lowTimeGames: neutral,
+      normalTimeGames: neutral,
+    },
+  };
+}
+
+describe('buildFallbackInvestigationPlan statistical discipline & delta invariants', () => {
+  it('EricRosen regression: ignores non-meaningful 5-game 1.Nf3 and >= average afterLoss (80% vs 78%), picks meaningful leak with exact delta', () => {
+    const idx = makeBaseMacroIndex(78, 80);
+    idx.repertoire.white = [
+      {
+        firstMove: 'Nf3',
+        stats: makeStat(5, 60, false),
+        replies: [
+          {
+            move: 'd5',
+            eco: 'A06',
+            openingName: 'Reti',
+            stats: makeStat(5, 60, false),
+          },
+        ],
+      },
+    ];
+    idx.repertoire.black = [
+      {
+        opponentFirstMove: 'd4',
+        stats: makeStat(10, 60, true, 20),
+        responses: [],
+      },
+    ];
+    idx.psychologyAndContext.afterWin = makeStat(30, 76, true);
+    idx.psychologyAndContext.afterLoss = makeStat(12, 80, true);
+
+    const plan = buildFallbackInvestigationPlan(idx);
+    expect(plan.tracks.some((t) => t.title.includes('Nf3'))).toBe(false);
+    expect(plan.tracks.some((t) => t.trackId === 'track_session_tilt')).toBe(false);
+
+    const blackTrack = plan.tracks.find((t) => t.trackId === 'track_black_repertoire');
+    expect(blackTrack).toBeDefined();
+    expect(blackTrack!.evidenceFromIndex).toContain('60 % vs 78 % de moyenne (-18 pts)');
+    expect(blackTrack!.title).toContain('-18 pts');
+  });
+
+  it('never selects any dimension whose scorePct >= overall average', () => {
+    const idx = makeBaseMacroIndex(65, 50);
+    idx.repertoire.black = [
+      { opponentFirstMove: 'e4', stats: makeStat(15, 70, true), responses: [] },
+    ];
+    idx.repertoire.white = [
+      { firstMove: 'e4', stats: makeStat(15, 65, true), replies: [] },
+    ];
+    idx.endgameMatrix = [
+      { endgameType: 'rook_endgame', labelFr: 'Finales de Tours', stats: makeStat(10, 80, true) },
+    ];
+    idx.psychologyAndContext.afterLoss = makeStat(10, 65, true);
+    idx.psychologyAndContext.lowTimeGames = makeStat(10, 75, true);
+
+    const plan = buildFallbackInvestigationPlan(idx);
+    expect(plan.tracks.map((t) => t.trackId)).toEqual([
+      'track_recent_losses',
+      'track_recent_games',
+    ]);
+  });
+
+  it('marks tracks explicitly as échantillon réduit when zero statisticallyMeaningful leaks exist', () => {
+    const idx = makeBaseMacroIndex(75, 10);
+    idx.repertoire.black = [
+      { opponentFirstMove: 'c4', stats: makeStat(5, 40, false), responses: [] },
+    ];
+
+    const plan = buildFallbackInvestigationPlan(idx);
+    const smallTrack = plan.tracks.find((t) => t.trackId === 'track_black_repertoire');
+    expect(smallTrack).toBeDefined();
+    expect(smallTrack!.title).toContain('[échantillon réduit]');
+    expect(smallTrack!.evidenceFromIndex).toContain('Échantillon réduit');
+    expect(smallTrack!.evidenceFromIndex).toContain('40 % vs 75 % de moyenne (-35 pts)');
+  });
+
+  it('ranks multiple meaningful leaks below average and displays negative delta on each', () => {
+    const idx = makeBaseMacroIndex(68, 80);
+    idx.repertoire.black = [
+      { opponentFirstMove: 'd4', stats: makeStat(14, 42.9, true), responses: [] },
+    ];
+    idx.endgameMatrix = [
+      { endgameType: 'rook_endgame', labelFr: 'Finales de Tours', stats: makeStat(10, 40, true) },
+    ];
+    idx.gameStructure.castlingStats = [
+      { castlingType: 'opposite_side', labelFr: 'Roques opposés', stats: makeStat(12, 41.7, true) },
+    ];
+    idx.psychologyAndContext.afterLoss = makeStat(16, 43.8, true);
+
+    const plan = buildFallbackInvestigationPlan(idx);
+    expect(plan.tracks).toHaveLength(4);
+    for (const track of plan.tracks) {
+      expect(track.evidenceFromIndex).toMatch(/-\d+(\.\d+)? pts/);
+      expect(track.title).not.toContain('échantillon réduit');
     }
   });
 });
